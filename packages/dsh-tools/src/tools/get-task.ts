@@ -62,10 +62,12 @@ export function createGetTaskTool(
               taskId: { type: 'string' },
               title: { type: 'string' },
               status: { type: 'string' },
-              priority: { type: 'string' },
-              nextRunAt: { type: 'string' },
-              dueDate: { type: 'string' },
-              createdAt: { type: 'string' },
+              priority: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+              nextRunAt: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+              dueDate: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+              createdAt: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+              lastRun: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+              lastRunAt: { oneOf: [{ type: 'string' }, { type: 'null' }] },
             },
             required: ['taskId', 'title', 'status'],
           },
@@ -177,19 +179,47 @@ export function createGetTaskTool(
 
       const resTitle = typeof taskObj.title === 'string' ? taskObj.title : '';
       const resStatus = typeof taskObj.status === 'string' ? (taskObj.status as TaskStatus) : 'pending';
-      const resPriority = typeof taskObj.priority === 'string' ? (taskObj.priority as TaskPriority) : undefined;
-      const nextRunAt = typeof taskObj.nextRunAt === 'string' ? taskObj.nextRunAt : ((taskObj.schedule as any)?.nextRunAt ?? null);
-      const dueDate = typeof taskObj.dueDate === 'string' ? taskObj.dueDate : (typeof taskObj.due_date === 'string' ? taskObj.due_date : null);
-      const createdAt = typeof taskObj.createdAt === 'string' ? taskObj.createdAt : (typeof taskObj.created_at === 'string' ? taskObj.created_at : undefined);
+      const resPriority = typeof taskObj.priority === 'string'
+        ? (taskObj.priority as TaskPriority)
+        : (taskObj.priority === null ? null : undefined);
+      const nextRunAt = typeof taskObj.nextRunAt === 'string'
+        ? taskObj.nextRunAt
+        : (typeof (taskObj.schedule as any)?.nextRunAt === 'string'
+          ? ((taskObj.schedule as any).nextRunAt as string)
+          : null);
+      const dueDate = typeof taskObj.dueDate === 'string'
+        ? taskObj.dueDate
+        : (typeof taskObj.due_date === 'string' ? taskObj.due_date : null);
+      const createdAt = typeof taskObj.createdAt === 'string'
+        ? taskObj.createdAt
+        : (typeof taskObj.created_at === 'string'
+          ? taskObj.created_at
+          : (taskObj.createdAt === null || taskObj.created_at === null ? null : undefined));
+      const lastRun = typeof taskObj.lastRun === 'string'
+        ? taskObj.lastRun
+        : (taskObj.lastRun === null
+          ? null
+          : (typeof taskObj.lastRunAt === 'string'
+            ? taskObj.lastRunAt
+            : (taskObj.lastRunAt === null
+              ? null
+              : (typeof taskObj.last_run_at === 'string'
+                ? taskObj.last_run_at
+                : (taskObj.last_run_at === null
+                  ? null
+                  : (typeof (taskObj.schedule as any)?.lastRunAt === 'string'
+                    ? ((taskObj.schedule as any).lastRunAt as string)
+                    : ((taskObj.schedule as any)?.lastRunAt === null ? null : undefined)))))));
 
       const taskSummary: TaskSummary = {
         taskId: resTaskId,
         title: resTitle,
         status: resStatus,
-        priority: resPriority,
+        ...(resPriority !== undefined ? { priority: resPriority } : {}),
         nextRunAt: nextRunAt ?? null,
         dueDate: dueDate ?? null,
-        createdAt,
+        ...(createdAt !== undefined ? { createdAt } : {}),
+        ...(lastRun !== undefined ? { lastRun } : {}),
       };
 
       return {

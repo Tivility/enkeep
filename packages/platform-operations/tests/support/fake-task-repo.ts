@@ -427,7 +427,8 @@ export class FakeTenantScopedTaskRepository implements TenantScopedTaskRepositor
       const timezone = schedule?.timezone ?? preferred.timezone ?? 'UTC';
 
       if (schedType === 'cron' || schedType === 'interval') {
-        const scheduledFor = schedule?.nextRunAt ?? preferred.nextRunAt ?? preferred.dueDate ?? nowIso;
+        const rawScheduledFor = schedule?.nextRunAt ?? preferred.nextRunAt ?? preferred.dueDate ?? null;
+        const scheduledFor = rawScheduledFor ?? nowIso;
         const scheduledForTime = new Date(scheduledFor).getTime();
         const baseClock = Number.isNaN(scheduledForTime)
           ? clock
@@ -438,6 +439,8 @@ export class FakeTenantScopedTaskRepository implements TenantScopedTaskRepositor
             scheduleType: schedType,
             cronExpression: cronExpr,
             intervalSeconds: intervalSec,
+            scheduledFor: rawScheduledFor,
+            lastRunAt: schedule?.lastRunAt ?? null,
             enabled: true,
             timezone,
           },
@@ -774,6 +777,8 @@ export class FakeTenantScopedTaskRepository implements TenantScopedTaskRepositor
           cronExpression: schedule.cronExpression,
           intervalSeconds: schedule.intervalSeconds,
           dueDate: existing.dueDate,
+          scheduledFor: schedule.nextRunAt ?? existing.nextRunAt ?? null,
+          lastRunAt: schedule.lastRunAt ?? null,
           enabled: true,
           timezone: schedule.timezone,
         },
