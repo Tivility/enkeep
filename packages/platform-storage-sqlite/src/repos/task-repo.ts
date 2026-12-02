@@ -768,11 +768,12 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
           (schedRow ? getNullableString(schedRow, 'timezone') : null) ??
           getNullableString(taskRow, 'timezone') ??
           'UTC';
-        const scheduledFor =
+        const rawScheduledFor =
           (schedRow ? getNullableString(schedRow, 'next_run_at') : null) ??
           getNullableString(taskRow, 'next_run_at') ??
-          getNullableString(taskRow, 'due_date') ??
-          nowIso;
+          getNullableString(taskRow, 'due_date');
+        const scheduledFor = rawScheduledFor ?? nowIso;
+        const priorLastRunAt = schedRow ? getNullableString(schedRow, 'last_run_at') : null;
 
         // Count prior attempts to determine attempt_number
         const countRow = this.db.prepare('SELECT COUNT(*) as count FROM task_runs WHERE task_id = ? AND user_id = ?').get(targetTaskId, this.userId) as { count: number };
@@ -812,6 +813,8 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
               scheduleType,
               cronExpression: cronExpr,
               intervalSeconds: intervalSec,
+              scheduledFor: rawScheduledFor,
+              lastRunAt: priorLastRunAt,
               enabled: true,
               timezone,
             },
@@ -997,6 +1000,7 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
       let timezone = 'UTC';
       let scheduleEnabled = true;
       let schedulePausedAt: string | null = null;
+      let scheduleLastRunAt: string | null = null;
       let existingNextRunAt: string | null = null;
       let schedRow: DbRow | undefined;
 
@@ -1010,6 +1014,7 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
         timezone = (schedRow ? getNullableString(schedRow, 'timezone') : null) ?? getNullableString(taskRow, 'timezone') ?? 'UTC';
         scheduleEnabled = schedRow ? getNumber(schedRow, 'enabled') === 1 : true;
         schedulePausedAt = schedRow ? getNullableString(schedRow, 'paused_at') : null;
+        scheduleLastRunAt = schedRow ? getNullableString(schedRow, 'last_run_at') : null;
         existingNextRunAt = (schedRow ? getNullableString(schedRow, 'next_run_at') : null) ?? getNullableString(taskRow, 'next_run_at');
         isRecurring =
           rawSchedType === 'cron' ||
@@ -1043,6 +1048,8 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
               scheduleType: (schedType === 'cron' || schedType === 'interval') ? schedType : (cronExpr ? 'cron' : 'interval'),
               cronExpression: cronExpr,
               intervalSeconds: intervalSec,
+              scheduledFor: existingNextRunAt,
+              lastRunAt: scheduleLastRunAt,
               enabled: scheduleEnabled,
               pausedAt: schedulePausedAt,
               timezone,
@@ -1231,6 +1238,7 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
       let timezone = 'UTC';
       let scheduleEnabled = true;
       let schedulePausedAt: string | null = null;
+      let scheduleLastRunAt: string | null = null;
       let existingNextRunAt: string | null = null;
       let schedRow: DbRow | undefined;
 
@@ -1244,6 +1252,7 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
         timezone = (schedRow ? getNullableString(schedRow, 'timezone') : null) ?? getNullableString(taskRow, 'timezone') ?? 'UTC';
         scheduleEnabled = schedRow ? getNumber(schedRow, 'enabled') === 1 : true;
         schedulePausedAt = schedRow ? getNullableString(schedRow, 'paused_at') : null;
+        scheduleLastRunAt = schedRow ? getNullableString(schedRow, 'last_run_at') : null;
         existingNextRunAt = (schedRow ? getNullableString(schedRow, 'next_run_at') : null) ?? getNullableString(taskRow, 'next_run_at');
         isRecurring =
           rawSchedType === 'cron' ||
@@ -1277,6 +1286,8 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
               scheduleType: (schedType === 'cron' || schedType === 'interval') ? schedType : (cronExpr ? 'cron' : 'interval'),
               cronExpression: cronExpr,
               intervalSeconds: intervalSec,
+              scheduledFor: existingNextRunAt,
+              lastRunAt: scheduleLastRunAt,
               enabled: scheduleEnabled,
               pausedAt: schedulePausedAt,
               timezone,
@@ -1581,6 +1592,10 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
           (schedRow ? getNullableNumber(schedRow, 'interval_seconds') : null) ??
           getNullableNumber(taskRow, 'interval_seconds');
         const dueDate = getNullableString(taskRow, 'due_date');
+        const existingNextRunAt =
+          (schedRow ? getNullableString(schedRow, 'next_run_at') : null) ??
+          getNullableString(taskRow, 'next_run_at');
+        const lastRunAt = schedRow ? getNullableString(schedRow, 'last_run_at') : null;
         const timezone =
           (schedRow ? getNullableString(schedRow, 'timezone') : null) ??
           getNullableString(taskRow, 'timezone') ??
@@ -1592,6 +1607,8 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
             cronExpression: cronExpr,
             intervalSeconds: intervalSec,
             dueDate,
+            scheduledFor: existingNextRunAt,
+            lastRunAt,
             enabled: true,
             timezone,
           },
@@ -1648,6 +1665,7 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
                  t.schedule_type, t.cron_expression, t.interval_seconds, t.next_run_at, t.timezone,
                  s.schedule_type as s_schedule_type, s.cron_expression as s_cron_expression,
                  s.interval_seconds as s_interval_seconds, s.next_run_at as s_next_run_at,
+                 s.last_run_at as s_last_run_at,
                  s.timezone as s_timezone, s.enabled as s_enabled, s.paused_at as s_paused_at
           FROM platform_tasks t
           LEFT JOIN task_schedules s ON t.id = s.task_id
@@ -1661,6 +1679,7 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
                  NULL as schedule_type, NULL as cron_expression, NULL as interval_seconds, NULL as next_run_at, NULL as timezone,
                  NULL as s_schedule_type, NULL as s_cron_expression,
                  NULL as s_interval_seconds, NULL as s_next_run_at,
+                 NULL as s_last_run_at,
                  NULL as s_timezone, NULL as s_enabled, NULL as s_paused_at
           FROM platform_tasks t
           WHERE t.user_id = ?
@@ -1696,6 +1715,8 @@ export class SqliteTenantScopedTaskRepository implements TenantScopedTaskReposit
                 scheduleType: (schedType === 'cron' || schedType === 'interval') ? schedType : (cronExpr ? 'cron' : 'interval'),
                 cronExpression: cronExpr,
                 intervalSeconds: intervalSec,
+                scheduledFor: nextRun,
+                lastRunAt: t.s_last_run_at ?? null,
                 enabled: t.s_enabled !== null && t.s_enabled !== undefined ? t.s_enabled !== 0 : true,
                 pausedAt: t.s_paused_at,
                 timezone: t.s_timezone || t.timezone || 'UTC',

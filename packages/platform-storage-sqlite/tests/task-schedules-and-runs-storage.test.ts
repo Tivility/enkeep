@@ -1182,4 +1182,157 @@ describe('Task Schedules, Recurrences and Execution Runs Storage', () => {
       expect(db.prepare('SELECT COUNT(*) as c FROM platform_tasks WHERE id = ?').get(task.id)).toEqual({ c: 1 });
     });
   });
+
+  describe('10. Rolling Day-Step Cron Storage Progression & Recovery', () => {
+    it('advances a biweekly 0 10 */14 * * task from 12/15 -> 12/29 -> 01/12 in SQLite and never fires on 2027-01-01', async () => {
+      const taskId = 'task_00000000000000000000000000000214';
+      const scheduleId = 'sched_00000000000000000000000000000214';
+      const payload = JSON.stringify({
+        type: 'agent_prompt',
+        prompt: 'Synthetic biweekly plan check',
+        sessionId: 'ses_0123456789abcdef0123456789abcdef',
+        sessionPolicy: 'existing_session',
+      });
+
+      db.prepare(`
+        INSERT INTO platform_tasks (
+          id, user_id, title, status, priority, payload, lease_duration_ms, max_retries, due_date,
+          schedule_type, cron_expression, interval_seconds, next_run_at, timezone, created_at, updated_at
+        ) VALUES (
+          ?, ?, 'Biweekly Review Reminder', 'pending', 'medium', ?, 30000, 3, NULL,
+          'cron', '0 10 */14 * *', NULL, '2026-12-15T18:00:00.000Z', 'America/Los_Angeles',
+          '2026-05-01T00:00:00.000Z', '2026-12-01T18:00:30.000Z'
+        )
+      `).run(taskId, user1, payload);
+
+      db.prepare(`
+        INSERT INTO task_schedules (
+          id, task_id, user_id, schedule_type, cron_expression, interval_seconds,
+          next_run_at, last_run_at, timezone, enabled, paused_at, misfire_policy, overlap_policy,
+          created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, 'cron', '0 10 */14 * *', NULL,
+          '2026-12-15T18:00:00.000Z', '2026-12-01T18:00:00.500Z', 'America/Los_Angeles', 1, NULL, 'coalesce', 'skip',
+          '2026-05-01T00:00:00.000Z', '2026-12-01T18:00:30.000Z'
+        )
+      `).run(scheduleId, taskId, user1);
+
+      // 1. Claim and complete on 2026-12-15 -> next_run_at becomes 2026-12-29
+      const claimedDec15 = await repo1.claim({
+        claimantId: 'worker_sqlite_biweekly',
+        leaseDurationMs: 60000,
+        now: '2026-12-15T18:00:00.500Z',
+      });
+      expect(claimedDec15?.id).toBe(taskId);
+      expect(claimedDec15?.nextRunAt).toBe('2026-12-29T18:00:00.000Z');
+      expect(claimedDec15?.schedule?.nextRunAt).toBe('2026-12-29T18:00:00.000Z');
+
+      const completedDec15 = await repo1.complete(
+        taskId,
+        'worker_sqlite_biweekly',
+        { status: 'completed', completedAt: '2026-12-15T18:00:40.000Z' },
+        claimedDec15!.currentRun!.id,
+        undefined,
+        '2026-12-15T18:00:40.000Z'
+      );
+      expect(completedDec15.status).toBe('pending');
+      expect(completedDec15.nextRunAt).toBe('2026-12-29T18:00:00.000Z');
+
+      // 2. Claim and complete on 2026-12-29 -> next_run_at becomes 2027-01-12 (skips 2027-01-01)
+      const claimedDec29 = await repo1.claim({
+        claimantId: 'worker_sqlite_biweekly',
+        leaseDurationMs: 60000,
+        now: '2026-12-29T18:00:00.600Z',
+      });
+      expect(claimedDec29?.id).toBe(taskId);
+      expect(claimedDec29?.nextRunAt).toBe('2027-01-12T18:00:00.000Z');
+      expect(claimedDec29?.schedule?.nextRunAt).toBe('2027-01-12T18:00:00.000Z');
+
+      const completedDec29 = await repo1.complete(
+        taskId,
+        'worker_sqlite_biweekly',
+        { status: 'completed', completedAt: '2026-12-29T18:00:45.000Z' },
+        claimedDec29!.currentRun!.id,
+        undefined,
+        '2026-12-29T18:00:45.000Z'
+      );
+      expect(completedDec29.status).toBe('pending');
+      expect(completedDec29.nextRunAt).toBe('2027-01-12T18:00:00.000Z');
+
+      // 3. General queue claim on 2027-01-01 10:00 PST must return null (no extra 1st-of-month trigger)
+      const claimedJan01 = await repo1.claim({
+        claimantId: 'worker_sqlite_biweekly',
+        leaseDurationMs: 60000,
+        now: '2027-01-01T18:00:00.500Z',
+      });
+      expect(claimedJan01).toBeNull();
+
+      // 4. Claim on 2027-01-12 10:00 PST succeeds and advances to 2027-01-26
+      const claimedJan12 = await repo1.claim({
+        claimantId: 'worker_sqlite_biweekly',
+        leaseDurationMs: 60000,
+        now: '2027-01-12T18:00:00.300Z',
+      });
+      expect(claimedJan12?.id).toBe(taskId);
+      expect(claimedJan12?.nextRunAt).toBe('2027-01-26T18:00:00.000Z');
+      expect(claimedJan12?.schedule?.nextRunAt).toBe('2027-01-26T18:00:00.000Z');
+    });
+
+    it('preserves rolling day-step cadence across pause/resume, delayed misfire claim, and restart recovery', async () => {
+      const taskId = 'task_00000000000000000000000000000215';
+      const scheduleId = 'sched_00000000000000000000000000000215';
+      const payload = JSON.stringify({
+        type: 'agent_prompt',
+        prompt: 'Synthetic cadence recovery check',
+        sessionId: 'ses_0123456789abcdef0123456789abcdef',
+        sessionPolicy: 'existing_session',
+      });
+
+      db.prepare(`
+        INSERT INTO platform_tasks (
+          id, user_id, title, status, priority, payload, lease_duration_ms, max_retries, due_date,
+          schedule_type, cron_expression, interval_seconds, next_run_at, timezone, created_at, updated_at
+        ) VALUES (
+          ?, ?, 'Cadence Recovery Task', 'pending', 'medium', ?, 30000, 3, NULL,
+          'cron', '0 10 */14 * *', NULL, '2026-12-15T18:00:00.000Z', 'America/Los_Angeles',
+          '2026-05-01T00:00:00.000Z', '2026-12-01T18:00:30.000Z'
+        )
+      `).run(taskId, user1, payload);
+
+      db.prepare(`
+        INSERT INTO task_schedules (
+          id, task_id, user_id, schedule_type, cron_expression, interval_seconds,
+          next_run_at, last_run_at, timezone, enabled, paused_at, misfire_policy, overlap_policy,
+          created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, 'cron', '0 10 */14 * *', NULL,
+          '2026-12-15T18:00:00.000Z', '2026-12-01T18:00:00.500Z', 'America/Los_Angeles', 1, NULL, 'coalesce', 'skip',
+          '2026-05-01T00:00:00.000Z', '2026-12-01T18:00:30.000Z'
+        )
+      `).run(scheduleId, taskId, user1);
+
+      // Pause and resume on 2026-12-10 keeps 2026-12-15
+      await repo1.pause(taskId);
+      const resumed = await repo1.resume(taskId, '2026-12-10T18:00:00.000Z');
+      expect(resumed.nextRunAt).toBe('2026-12-15T18:00:00.000Z');
+
+      // Misfired claim 2 days late (2026-12-17 08:00 PST) still schedules 2026-12-29
+      const misfiredClaim = await repo1.claim({
+        claimantId: 'worker_misfire',
+        leaseDurationMs: 30000,
+        now: '2026-12-17T16:00:00.000Z',
+      });
+      expect(misfiredClaim?.nextRunAt).toBe('2026-12-29T18:00:00.000Z');
+
+      // Restart recovery after lease expiry when next_run_at (2026-12-29) is now in the past advances to 2027-01-12
+      const opsStorage = new SqlitePlatformOperationsStorage(db);
+      const recovery = await opsStorage.recoverAfterRestart({ nowIso: '2026-12-30T16:00:00.000Z' });
+      expect(recovery.recoveredTasks).toBe(1);
+
+      const afterRecovery = await repo1.findById(taskId);
+      expect(afterRecovery?.status).toBe('pending');
+      expect(afterRecovery?.nextRunAt).toBe('2027-01-12T18:00:00.000Z');
+      expect(afterRecovery?.schedule?.nextRunAt).toBe('2027-01-12T18:00:00.000Z');
+    });
+  });
 });

@@ -29,7 +29,9 @@ export {
   validateMisfirePolicy,
   validateOverlapPolicy,
   validateTimezone,
+  parseRollingDayStepCron,
   computeNextRun,
+  type RollingDayStepCron,
   type ScheduleCalculationParams,
 } from './schedule-calculator.js';
 
