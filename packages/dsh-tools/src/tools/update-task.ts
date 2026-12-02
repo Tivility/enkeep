@@ -210,7 +210,7 @@ export function createUpdateTaskTool(
           title: { type: 'string' },
           scheduleType: { type: 'string' },
           nextRunAt: {
-            type: 'string',
+            oneOf: [{ type: 'string' }, { type: 'null' }],
             description: 'Next scheduled run timestamp or null',
           },
         },

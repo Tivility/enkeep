@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools';
 import {
   createUpdateTaskTool,
   CANONICAL_TASK_ID_REGEX,
@@ -631,6 +632,90 @@ describe('update_task tool', () => {
 
       expect(isUpdateTaskResult(null)).toBe(false);
       expect(isUpdateTaskResult({})).toBe(false);
+    });
+
+    it('passes output schema validation when nextRunAt is null, ISO string, or omitted', async () => {
+      const nullNextRunClient: PlatformClientService = {
+        async request() {
+          return {
+            status: 200,
+            data: {
+              success: true,
+              data: {
+                id: validTaskId,
+                status: 'pending',
+                updated: true,
+                task: {
+                  id: validTaskId,
+                  title: 'Paused Cron Task',
+                  status: 'pending',
+                  scheduleType: 'cron',
+                  nextRunAt: null,
+                },
+              },
+            },
+          };
+        },
+      };
+
+      const toolNull = createUpdateTaskTool(() => nullNextRunClient);
+      const resNull = await toolNull.execute({ taskId: validTaskId, title: 'Paused Cron Task' });
+      expect(resNull.nextRunAt).toBeNull();
+      expect(validateJsonSchemaValue(toolNull.output!.schema as any, resNull, 'value')).toEqual([]);
+
+      const stringNextRunClient: PlatformClientService = {
+        async request() {
+          return {
+            status: 200,
+            data: {
+              success: true,
+              data: {
+                id: validTaskId,
+                status: 'pending',
+                updated: true,
+                task: {
+                  id: validTaskId,
+                  title: 'Biweekly Cron Task',
+                  status: 'pending',
+                  scheduleType: 'cron',
+                  nextRunAt: '2026-12-15T18:00:00.000Z',
+                },
+              },
+            },
+          };
+        },
+      };
+
+      const toolStr = createUpdateTaskTool(() => stringNextRunClient);
+      const resStr = await toolStr.execute({ taskId: validTaskId, title: 'Biweekly Cron Task' });
+      expect(resStr.nextRunAt).toBe('2026-12-15T18:00:00.000Z');
+      expect(validateJsonSchemaValue(toolStr.output!.schema as any, resStr, 'value')).toEqual([]);
+
+      const omittedNextRunClient: PlatformClientService = {
+        async request() {
+          return {
+            status: 200,
+            data: {
+              success: true,
+              data: {
+                id: validTaskId,
+                status: 'pending',
+                updated: true,
+                task: {
+                  id: validTaskId,
+                  title: 'Minimal Response Task',
+                  status: 'pending',
+                },
+              },
+            },
+          };
+        },
+      };
+
+      const toolOmitted = createUpdateTaskTool(() => omittedNextRunClient);
+      const resOmitted = await toolOmitted.execute({ taskId: validTaskId, title: 'Minimal Response Task' });
+      expect('nextRunAt' in resOmitted).toBe(false);
+      expect(validateJsonSchemaValue(toolOmitted.output!.schema as any, resOmitted, 'value')).toEqual([]);
     });
   });
 });

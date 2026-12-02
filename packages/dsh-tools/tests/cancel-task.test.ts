@@ -350,6 +350,141 @@ describe('dsh-tools: task management tools (cancel_task, list_tasks, get_task, c
       await expect(tool.execute({ taskId: 'invalid-id' })).rejects.toThrow(/Authoritative canonical taskId is required/);
       await expect(tool.execute({ taskId: validTaskId, extra: 'bad' })).rejects.toThrow(/Unrecognized field "extra"/);
     });
+
+    it('passes output schema validation when dueDate is null, omitted/undefined, or ISO string and handles nullable fields', async () => {
+      const unpatchedSchema = {
+        type: 'object',
+        properties: {
+          success: { type: 'boolean' },
+          task: {
+            type: 'object',
+            properties: {
+              taskId: { type: 'string' },
+              title: { type: 'string' },
+              status: { type: 'string' },
+              priority: { type: 'string' },
+              nextRunAt: { type: 'string' },
+              dueDate: { type: 'string' },
+              createdAt: { type: 'string' },
+            },
+            required: ['taskId', 'title', 'status'],
+          },
+        },
+        required: ['success', 'task'],
+        additionalProperties: false,
+      };
+
+      // Case 1: Recurring cron task with dueDate: null and nextRunAt string (reproduces exact schema defect)
+      const nullDueDateClient: PlatformClientService = {
+        async request() {
+          return {
+            status: 200,
+            data: {
+              success: true,
+              data: {
+                id: validHpcTaskId,
+                title: 'Biweekly Plan Review',
+                status: 'pending',
+                priority: 'medium',
+                nextRunAt: '2026-12-15T18:00:00.000Z',
+                dueDate: null,
+                createdAt: '2026-05-01T00:00:00.000Z',
+                schedule: {
+                  lastRunAt: '2026-12-01T18:00:00.500Z',
+                },
+              },
+            },
+          };
+        },
+      };
+
+      const tool1 = createGetTaskTool(() => nullDueDateClient);
+      const resNullDueDate = await tool1.execute({ taskId: validHpcTaskId });
+
+      const legacyViolations = validateJsonSchemaValue(unpatchedSchema as any, resNullDueDate, 'value');
+      expect(legacyViolations).toContain('"value.task.dueDate" must be a string');
+
+      expect(validateJsonSchemaValue(tool1.output!.schema as any, resNullDueDate, 'value')).toEqual([]);
+      expect(resNullDueDate.task.dueDate).toBeNull();
+      expect(resNullDueDate.task.nextRunAt).toBe('2026-12-15T18:00:00.000Z');
+      expect(resNullDueDate.task.lastRun).toBe('2026-12-01T18:00:00.500Z');
+
+      // Case 2: Platform omits dueDate/priority/createdAt and returns nextRunAt: null
+      const omittedFieldsClient: PlatformClientService = {
+        async request() {
+          return {
+            status: 200,
+            data: {
+              success: true,
+              data: {
+                id: validTaskId,
+                title: 'Paused Reminder Task',
+                status: 'pending',
+                nextRunAt: null,
+              },
+            },
+          };
+        },
+      };
+
+      const tool2 = createGetTaskTool(() => omittedFieldsClient);
+      const resOmitted = await tool2.execute({ taskId: validTaskId });
+      expect(validateJsonSchemaValue(tool2.output!.schema as any, resOmitted, 'value')).toEqual([]);
+      expect(resOmitted.task.dueDate).toBeNull();
+      expect(resOmitted.task.nextRunAt).toBeNull();
+      expect('priority' in resOmitted.task).toBe(false);
+      expect('createdAt' in resOmitted.task).toBe(false);
+      expect('lastRun' in resOmitted.task).toBe(false);
+
+      // Case 3: Platform returns canonical ISO dueDate string and null priority/createdAt/lastRun
+      const stringDueDateClient: PlatformClientService = {
+        async request() {
+          return {
+            status: 200,
+            data: {
+              success: true,
+              data: {
+                id: validTaskId,
+                title: 'Scheduled One-Off Task',
+                status: 'pending',
+                priority: null,
+                nextRunAt: '2026-12-31T23:59:59.000Z',
+                dueDate: '2026-12-31T23:59:59.000Z',
+                createdAt: null,
+                lastRun: null,
+              },
+            },
+          };
+        },
+      };
+
+      const tool3 = createGetTaskTool(() => stringDueDateClient);
+      const resStringDueDate = await tool3.execute({ taskId: validTaskId });
+      expect(validateJsonSchemaValue(tool3.output!.schema as any, resStringDueDate, 'value')).toEqual([]);
+      expect(resStringDueDate.task.dueDate).toBe('2026-12-31T23:59:59.000Z');
+      expect(resStringDueDate.task.priority).toBeNull();
+      expect(resStringDueDate.task.createdAt).toBeNull();
+      expect(resStringDueDate.task.lastRun).toBeNull();
+
+      // Case 4: Direct client.getTask returning omitted dueDate (undefined) passes schema validation
+      const directClient: PlatformClientService = {
+        async getTask(id) {
+          return {
+            success: true,
+            task: {
+              taskId: id,
+              title: 'Direct Client Task',
+              status: 'pending',
+            },
+          };
+        },
+      };
+
+      const tool4 = createGetTaskTool(() => directClient);
+      const resDirect = await tool4.execute({ taskId: validTaskId });
+      expect(validateJsonSchemaValue(tool4.output!.schema as any, resDirect, 'value')).toEqual([]);
+      expect(resDirect.task.dueDate).toBeUndefined();
+    });
   });
 
   describe('Cordis plugin registration with task management tools', () => {
